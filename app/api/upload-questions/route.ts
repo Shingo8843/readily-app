@@ -132,7 +132,16 @@ export async function POST(request: NextRequest) {
         console.log("[upload-questions] pdf-parse failed, trying pdfjs-dist:", pdfParseError);
         const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
         
-        pdfjs.GlobalWorkerOptions.workerSrc = '';
+        // Ensure workerSrc is set (required by pdfjs even if worker not used)
+        try {
+          pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+            "pdfjs-dist/legacy/build/pdf.worker.mjs",
+            import.meta.url
+          ).toString();
+        } catch {
+          // As a fallback, disable workers entirely
+          (pdfjs as any).disableWorker = true;
+        }
         
         const loadingTask = pdfjs.getDocument({
           data: uint8Array,
