@@ -41,28 +41,55 @@ export async function POST(request: NextRequest) {
     const buffer = Buffer.from(arrayBuffer);
     console.log(`[upload-questions] PDF buffer size: ${buffer.length} bytes`);
     
-    // Use pdfjs-dist for serverless compatibility (avoids DOMMatrix issues with pdf-parse)
+    // Use pdfjs-dist legacy build for serverless compatibility
     let extractedText: string;
     try {
-      // Use pdfjs-dist which is more serverless-friendly
-      // Set worker to null for server-side rendering
-      const pdfjs = await import("pdfjs-dist");
-      
-      // Configure for serverless environment
+      // Polyfill browser APIs before importing pdfjs-dist
+      if (typeof (globalThis as any).DOMMatrix === 'undefined') {
+        (globalThis as any).DOMMatrix = class DOMMatrix {
+          a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
+          constructor(init?: string | number[]) {}
+          static fromMatrix() { return new DOMMatrix(); }
+          multiply() { return this; }
+          translate() { return this; }
+          scale() { return this; }
+          rotate() { return this; }
+        } as any;
+      }
+      if (typeof (globalThis as any).DOMPoint === 'undefined') {
+        (globalThis as any).DOMPoint = class DOMPoint {
+          x = 0; y = 0; z = 0; w = 1;
+          constructor(x = 0, y = 0, z = 0, w = 1) {
+            this.x = x; this.y = y; this.z = z; this.w = w;
+          }
+        } as any;
+      }
+      if (typeof (globalThis as any).DOMRect === 'undefined') {
+        (globalThis as any).DOMRect = class DOMRect {
+          x = 0; y = 0; width = 0; height = 0;
+          constructor(x = 0, y = 0, width = 0, height = 0) {
+            this.x = x; this.y = y; this.width = width; this.height = height;
+          }
+        } as any;
+      }
       if (typeof (globalThis as any).window === 'undefined') {
-        (globalThis as any).window = {};
+        (globalThis as any).window = globalThis;
       }
       
-      // Disable worker for serverless
-      pdfjs.GlobalWorkerOptions.workerSrc = '';
+      // Use legacy build for Node.js/serverless environments
+      const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
       
-      console.log("[upload-questions] pdfjs-dist imported successfully");
+      console.log("[upload-questions] pdfjs-dist (legacy) imported successfully");
+      
+      // Configure for serverless
+      pdfjs.GlobalWorkerOptions.workerSrc = '';
       
       const loadingTask = pdfjs.getDocument({
         data: buffer,
         useWorkerFetch: false,
         isEvalSupported: false,
         useSystemFonts: true,
+        verbosity: 0, // Reduce logging
       });
       
       const pdfDocument = await loadingTask.promise;
