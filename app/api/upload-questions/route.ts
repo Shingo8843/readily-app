@@ -38,8 +38,9 @@ export async function POST(request: NextRequest) {
     // Step A: Extract PDF text
     console.log("[upload-questions] Step A: Extracting text from PDF...");
     const arrayBuffer = await file.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    console.log(`[upload-questions] PDF buffer size: ${buffer.length} bytes`);
+    // Convert to Uint8Array (pdfjs-dist requires Uint8Array, not Buffer)
+    const uint8Array = new Uint8Array(arrayBuffer);
+    console.log(`[upload-questions] PDF data size: ${uint8Array.length} bytes`);
     
     // Use pdfjs-dist legacy build for serverless compatibility
     let extractedText: string;
@@ -72,42 +73,91 @@ export async function POST(request: NextRequest) {
           }
         } as any;
       }
+      // Complete window polyfill with location object (needed for pdfjs-dist)
       if (typeof (globalThis as any).window === 'undefined') {
-        (globalThis as any).window = globalThis;
+        const windowObj: any = Object.create(globalThis);
+        
+        // Define location property
+        Object.defineProperty(windowObj, 'location', {
+          value: {
+            protocol: 'https:',
+            host: 'localhost',
+            hostname: 'localhost',
+            port: '',
+            pathname: '/',
+            search: '',
+            hash: '',
+            href: 'https://localhost/',
+          },
+          writable: true,
+          configurable: true,
+        });
+        
+        // Define navigator property
+        Object.defineProperty(windowObj, 'navigator', {
+          value: {
+            userAgent: 'Node.js',
+          },
+          writable: true,
+          configurable: true,
+        });
+        
+        (globalThis as any).window = windowObj;
       }
       
-      // Use legacy build for Node.js/serverless environments
-      const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-      
-      console.log("[upload-questions] pdfjs-dist (legacy) imported successfully");
-      
-      // Configure for serverless
-      pdfjs.GlobalWorkerOptions.workerSrc = '';
-      
-      const loadingTask = pdfjs.getDocument({
-        data: buffer,
-        useWorkerFetch: false,
-        isEvalSupported: false,
-        useSystemFonts: true,
-        verbosity: 0, // Reduce logging
-      });
-      
-      const pdfDocument = await loadingTask.promise;
-      console.log(`[upload-questions] PDF loaded: ${pdfDocument.numPages} pages`);
-      
-      let fullText = "";
-      for (let pageNum = 1; pageNum <= pdfDocument.numPages; pageNum++) {
-        const page = await pdfDocument.getPage(pageNum);
-        const textContent = await page.getTextContent();
-        const pageText = textContent.items
-          .map((item: any) => item.str)
-          .join(" ");
-        fullText += pageText + "\n";
+      // Try pdf-parse first (with polyfills it should work now)
+      try {
+        const pdfParseModule = await import("pdf-parse");
+        console.log("[upload-questions] pdf-parse imported successfully");
+        
+        // Handle different pdf-parse API versions
+        let pdfData: any;
+        if (pdfParseModule.PDFParse) {
+          // Class-based API (v2.4.5+)
+          const pdfParser = new pdfParseModule.PDFParse({ data: Buffer.from(uint8Array) });
+          const textResult = await pdfParser.getText();
+          pdfData = { text: textResult.text };
+          await pdfParser.destroy();
+        } else {
+          // Function-based API (older versions)
+          const pdfParseFn = (pdfParseModule as any).default || pdfParseModule;
+          pdfData = await pdfParseFn(Buffer.from(uint8Array));
+        }
+        
+        extractedText = pdfData.text;
+        console.log(`[upload-questions] Extracted text length: ${extractedText.length} characters`);
+        console.log(`[upload-questions] Extracted text preview (first 200 chars): ${extractedText.substring(0, 200)}...`);
+      } catch (pdfParseError) {
+        // Fallback to pdfjs-dist if pdf-parse fails
+        console.log("[upload-questions] pdf-parse failed, trying pdfjs-dist:", pdfParseError);
+        const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+        
+        pdfjs.GlobalWorkerOptions.workerSrc = '';
+        
+        const loadingTask = pdfjs.getDocument({
+          data: uint8Array,
+          useWorkerFetch: false,
+          isEvalSupported: false,
+          useSystemFonts: true,
+          verbosity: 0,
+        });
+        
+        const pdfDocument = await loadingTask.promise;
+        console.log(`[upload-questions] PDF loaded: ${pdfDocument.numPages} pages`);
+        
+        let fullText = "";
+        for (let pageNum = 1; pageNum <= pdfDocument.numPages; pageNum++) {
+          const page = await pdfDocument.getPage(pageNum);
+          const textContent = await page.getTextContent();
+          const pageText = textContent.items
+            .map((item: any) => item.str)
+            .join(" ");
+          fullText += pageText + "\n";
+        }
+        
+        extractedText = fullText;
+        console.log(`[upload-questions] Extracted text length: ${extractedText.length} characters`);
       }
-      
-      extractedText = fullText;
-      console.log(`[upload-questions] Extracted text length: ${extractedText.length} characters`);
-      console.log(`[upload-questions] Extracted text preview (first 200 chars): ${extractedText.substring(0, 200)}...`);
     } catch (error) {
       console.error("[upload-questions] PDF parsing failed, error:", error);
       throw new Error(`Failed to parse PDF: ${error instanceof Error ? error.message : String(error)}`);

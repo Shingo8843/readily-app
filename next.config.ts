@@ -1,29 +1,28 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Don't externalize pdfjs-dist - let it bundle with polyfills
-  // serverExternalPackages: ["pdfjs-dist"],
+  // Externalize pdf-parse and pdfjs-dist to prevent bundling issues
+  serverExternalPackages: ["pdf-parse", "pdfjs-dist"],
   
   // Webpack config for production builds (used by Vercel)
   webpack: (config, { isServer }) => {
     if (isServer) {
-      // Don't externalize pdfjs-dist - bundle it with polyfills
-      // Only externalize pdf-parse if needed
+      // Externalize pdf-parse and pdfjs-dist for serverless
       config.externals = config.externals || [];
       if (typeof config.externals === "function") {
         const originalExternals = config.externals;
         config.externals = [
           (context: any, request: string, callback: any) => {
-            // Only externalize pdf-parse, not pdfjs-dist
-            if (request === "pdf-parse") {
+            if (request === "pdf-parse" || request === "pdfjs-dist" || request.startsWith("pdfjs-dist/")) {
               return callback(null, "commonjs " + request);
             }
             return originalExternals(context, request, callback);
           },
         ];
       } else if (Array.isArray(config.externals)) {
-        // Only add pdf-parse if needed
-        // config.externals.push("pdf-parse");
+        config.externals.push("pdf-parse", "pdfjs-dist");
+      } else {
+        config.externals = [config.externals, "pdf-parse", "pdfjs-dist"];
       }
     }
     // Disable canvas (browser-only dependency) for serverless
