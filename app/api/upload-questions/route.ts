@@ -5,6 +5,10 @@ const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
 });
 
+// Configure function timeout for Vercel (Next.js 13.5+)
+export const maxDuration = 300; // 5 minutes (300 seconds)
+export const dynamic = 'force-dynamic';
+
 interface Question {
   id: string;
   rawText?: string;
@@ -37,23 +41,34 @@ export async function POST(request: NextRequest) {
     const buffer = Buffer.from(arrayBuffer);
     console.log(`[upload-questions] PDF buffer size: ${buffer.length} bytes`);
     
-    // pdf-parse v2.4.5 uses a class-based API
-    const { PDFParse } = await import("pdf-parse");
-    console.log("[upload-questions] PDFParse imported successfully");
-    
-    // Create PDFParse instance with the buffer
-    const pdfParser = new PDFParse({ data: buffer });
-    console.log("[upload-questions] PDFParse instance created");
-    
-    // Extract text using getText() method
-    const textResult = await pdfParser.getText();
-    const extractedText = textResult.text; // This is the concatenated text from all pages
-    console.log(`[upload-questions] Extracted text length: ${extractedText.length} characters`);
-    console.log(`[upload-questions] Extracted text preview (first 200 chars): ${extractedText.substring(0, 200)}...`);
-    
-    // Clean up
-    await pdfParser.destroy();
-    console.log("[upload-questions] PDF parser destroyed");
+    // Use dynamic import for serverless compatibility
+    let extractedText: string;
+    try {
+      // Import pdf-parse dynamically
+      const pdfParseModule = await import("pdf-parse");
+      console.log("[upload-questions] PDFParse imported successfully");
+      
+      // Handle different pdf-parse API versions
+      let pdfData: any;
+      if (pdfParseModule.PDFParse) {
+        // Class-based API (v2.4.5+)
+        const pdfParser = new pdfParseModule.PDFParse({ data: buffer });
+        const textResult = await pdfParser.getText();
+        pdfData = { text: textResult.text };
+        await pdfParser.destroy();
+      } else {
+        // Function-based API (older versions or default export)
+        const pdfParseFn = (pdfParseModule as any).default || pdfParseModule;
+        pdfData = await pdfParseFn(buffer);
+      }
+      
+      extractedText = pdfData.text;
+      console.log(`[upload-questions] Extracted text length: ${extractedText.length} characters`);
+      console.log(`[upload-questions] Extracted text preview (first 200 chars): ${extractedText.substring(0, 200)}...`);
+    } catch (pdfParseError) {
+      console.error("[upload-questions] pdf-parse failed, error:", pdfParseError);
+      throw new Error(`Failed to parse PDF: ${pdfParseError instanceof Error ? pdfParseError.message : String(pdfParseError)}`);
+    }
 
     if (!extractedText || extractedText.trim().length === 0) {
       console.error("[upload-questions] Extracted text is empty");

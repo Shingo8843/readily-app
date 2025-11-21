@@ -49,28 +49,54 @@ export default function Home() {
 
     setIsChecking(true);
     setError(null);
+    setResults([]); // Clear previous results
 
     try {
-      const response = await fetch("/api/check-requirements", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ questions }),
-      });
+      // Process questions in chunks to avoid Vercel 60s timeout
+      // Each chunk processes 10 questions (should take ~40s, well under 60s limit)
+      const CHUNK_SIZE = 10;
+      const allResults: CheckResult[] = [];
+      const totalChunks = Math.ceil(questions.length / CHUNK_SIZE);
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Failed to check requirements");
+      console.log(`Processing ${questions.length} questions in ${totalChunks} chunks of ${CHUNK_SIZE}`);
+
+      for (let i = 0; i < questions.length; i += CHUNK_SIZE) {
+        const chunk = questions.slice(i, i + CHUNK_SIZE);
+        const chunkNumber = Math.floor(i / CHUNK_SIZE) + 1;
+        
+        console.log(`Processing chunk ${chunkNumber}/${totalChunks} (${chunk.length} questions)`);
+
+        const response = await fetch("/api/check-requirements", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ questions: chunk }),
+        });
+
+        if (!response.ok) {
+          const errorData = await response.json();
+          throw new Error(errorData.error || `Failed to check requirements (chunk ${chunkNumber})`);
+        }
+
+        const data = await response.json();
+        allResults.push(...data.results);
+        
+        // Update results incrementally for better UX
+        setResults([...allResults]);
+        console.log(`Chunk ${chunkNumber} completed. Total results: ${allResults.length}`);
       }
 
-      const data = await response.json();
-      console.log("Received results:", data.results);
-      setResults(data.results);
+      console.log(`All chunks completed. Total results: ${allResults.length}`);
+      setResults(allResults);
       // Automatically switch to results tab after check completes
       setActiveTab("results");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to check requirements");
+      // Keep partial results if any chunks succeeded
+      if (results.length > 0) {
+        console.warn("Some chunks failed, but partial results are available");
+      }
     } finally {
       setIsChecking(false);
     }

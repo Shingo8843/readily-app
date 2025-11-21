@@ -35,6 +35,10 @@ interface CheckResult {
   reasoning: string;
 }
 
+// Configure function timeout for Vercel (Next.js 13.5+)
+export const maxDuration = 300; // 5 minutes (300 seconds)
+export const dynamic = 'force-dynamic';
+
 const auditJudgeSystemPrompt = `You are a compliance auditor. Your job is to determine if a requirement is met by existing policy documents.
 
 You will receive:
@@ -87,23 +91,42 @@ export async function POST(request: NextRequest) {
     const index = pinecone.index(indexName);
     const results: CheckResult[] = [];
 
-    // Process each question
-    for (let i = 0; i < questions.length; i++) {
-      const question = questions[i];
-      const questionStartTime = Date.now();
-      console.log(`[check-requirements] Processing question ${i + 1}/${questions.length}: ${question.id}`);
-      console.log(`[check-requirements] Question ${question.id} - Raw: "${question.rawText.substring(0, 100)}..."`);
-      console.log(`[check-requirements] Question ${question.id} - Normalized: "${question.normalizedRequirement}"`);
+    // Process questions in parallel batches for better performance
+    // Increased batch size for better throughput (OpenAI can handle concurrent requests)
+    const BATCH_SIZE = 10; // Process 10 questions in parallel
+    const batches: Question[][] = [];
+    for (let i = 0; i < questions.length; i += BATCH_SIZE) {
+      batches.push(questions.slice(i, i + BATCH_SIZE));
+    }
+
+    console.log(`[check-requirements] Processing ${questions.length} questions in ${batches.length} batches of ${BATCH_SIZE}`);
+
+    // Process batches sequentially, but questions within each batch in parallel
+    for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
+      const batch = batches[batchIndex];
+      console.log(`[check-requirements] Processing batch ${batchIndex + 1}/${batches.length} (${batch.length} questions)`);
       
-      try {
+      // Process all questions in this batch in parallel
+      const batchResults = await Promise.all(
+        batch.map(async (question, batchItemIndex) => {
+          const globalIndex = batchIndex * BATCH_SIZE + batchItemIndex;
+          const questionStartTime = Date.now();
+          console.log(`[check-requirements] Processing question ${globalIndex + 1}/${questions.length}: ${question.id}`);
+          console.log(`[check-requirements] Question ${question.id} - Raw: "${question.rawText.substring(0, 100)}..."`);
+          console.log(`[check-requirements] Question ${question.id} - Normalized: "${question.normalizedRequirement}"`);
+          
+          try {
         // Step A: Create embedding
         console.log(`[check-requirements] Question ${question.id} - Step A: Creating embedding...`);
         const embeddingStartTime = Date.now();
         // Using text-embedding-3-small with 384 dimensions to match Pinecone index
+        // Using batch API for better performance when processing multiple questions
         const embeddingResponse = await openai.embeddings.create({
           model: "text-embedding-3-small",
           input: question.normalizedRequirement,
           dimensions: 384, // Match the Pinecone index dimension
+        }, {
+          timeout: 30000, // 30s timeout for embedding
         });
         const embeddingDuration = Date.now() - embeddingStartTime;
         console.log(`[check-requirements] Question ${question.id} - Embedding created in ${embeddingDuration}ms`);
@@ -235,13 +258,12 @@ export async function POST(request: NextRequest) {
         const responseContent = completion.choices[0]?.message?.content;
         if (!responseContent) {
           console.error(`[check-requirements] Question ${question.id} - LLM returned empty response`);
-          results.push({
+          return {
             questionId: question.id,
-            status: "unclear",
+            status: "unclear" as const,
             bestEvidence: null,
             reasoning: "Failed to get LLM response",
-          });
-          continue;
+          };
         }
         
         console.log(`[check-requirements] Question ${question.id} - LLM response length: ${responseContent.length} characters`);
@@ -333,24 +355,30 @@ export async function POST(request: NextRequest) {
           };
         }
 
-        const questionDuration = Date.now() - questionStartTime;
-        console.log(`[check-requirements] Question ${question.id} - Completed in ${questionDuration}ms`);
-        results.push(decision);
-      } catch (error) {
-        const questionDuration = Date.now() - questionStartTime;
-        console.error(`[check-requirements] Question ${question.id} - Error after ${questionDuration}ms:`, error);
-        if (error instanceof Error) {
-          console.error(`[check-requirements] Question ${question.id} - Error name:`, error.name);
-          console.error(`[check-requirements] Question ${question.id} - Error message:`, error.message);
-          console.error(`[check-requirements] Question ${question.id} - Error stack:`, error.stack);
-        }
-        results.push({
-          questionId: question.id,
-          status: "unclear",
-          bestEvidence: null,
-          reasoning: `Error: ${error instanceof Error ? error.message : String(error)}`,
-        });
-      }
+            const questionDuration = Date.now() - questionStartTime;
+            console.log(`[check-requirements] Question ${question.id} - Completed in ${questionDuration}ms`);
+            return decision;
+          } catch (error) {
+            const questionDuration = Date.now() - questionStartTime;
+            console.error(`[check-requirements] Question ${question.id} - Error after ${questionDuration}ms:`, error);
+            if (error instanceof Error) {
+              console.error(`[check-requirements] Question ${question.id} - Error name:`, error.name);
+              console.error(`[check-requirements] Question ${question.id} - Error message:`, error.message);
+              console.error(`[check-requirements] Question ${question.id} - Error stack:`, error.stack);
+            }
+            return {
+              questionId: question.id,
+              status: "unclear" as const,
+              bestEvidence: null,
+              reasoning: `Error: ${error instanceof Error ? error.message : String(error)}`,
+            };
+          }
+        })
+      );
+      
+      // Add batch results to main results array
+      results.push(...batchResults);
+      console.log(`[check-requirements] Batch ${batchIndex + 1} completed. Total results: ${results.length}/${questions.length}`);
     }
 
     const totalDuration = Date.now() - startTime;

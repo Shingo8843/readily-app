@@ -84,7 +84,32 @@ Your Pinecone index should have metadata fields:
 
 ## Deployment
 
-This application is ready to deploy on Vercel. Make sure to set the environment variables in your Vercel project settings.
+This application is ready to deploy on Vercel. 
+
+### Quick Deploy
+
+1. **Push to GitHub** (if not already)
+2. **Connect to Vercel:**
+   - Go to [vercel.com](https://vercel.com)
+   - Import your repository
+   - Vercel will auto-detect Next.js settings
+
+3. **Set Environment Variables** in Vercel dashboard:
+   ```
+   OPENAI_API_KEY=your_key
+   PINECONE_API_KEY=your_key
+   PINECONE_INDEX_NAME=compliance-index
+   ```
+
+4. **Deploy** - Vercel will build and deploy automatically
+
+### Configuration Files
+
+- ✅ `vercel.json` - Function timeout (60s) configured
+- ✅ `next.config.ts` - Serverless optimizations configured
+- ✅ All dependencies in `package.json`
+
+See [VERCEL_DEPLOYMENT.md](./VERCEL_DEPLOYMENT.md) for detailed deployment guide.
 
 ## License
 
