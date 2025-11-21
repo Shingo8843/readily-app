@@ -41,33 +41,49 @@ export async function POST(request: NextRequest) {
     const buffer = Buffer.from(arrayBuffer);
     console.log(`[upload-questions] PDF buffer size: ${buffer.length} bytes`);
     
-    // Use dynamic import for serverless compatibility
+    // Use pdfjs-dist for serverless compatibility (avoids DOMMatrix issues with pdf-parse)
     let extractedText: string;
     try {
-      // Import pdf-parse dynamically
-      const pdfParseModule = await import("pdf-parse");
-      console.log("[upload-questions] PDFParse imported successfully");
+      // Use pdfjs-dist which is more serverless-friendly
+      // Set worker to null for server-side rendering
+      const pdfjs = await import("pdfjs-dist");
       
-      // Handle different pdf-parse API versions
-      let pdfData: any;
-      if (pdfParseModule.PDFParse) {
-        // Class-based API (v2.4.5+)
-        const pdfParser = new pdfParseModule.PDFParse({ data: buffer });
-        const textResult = await pdfParser.getText();
-        pdfData = { text: textResult.text };
-        await pdfParser.destroy();
-      } else {
-        // Function-based API (older versions or default export)
-        const pdfParseFn = (pdfParseModule as any).default || pdfParseModule;
-        pdfData = await pdfParseFn(buffer);
+      // Configure for serverless environment
+      if (typeof (globalThis as any).window === 'undefined') {
+        (globalThis as any).window = {};
       }
       
-      extractedText = pdfData.text;
+      // Disable worker for serverless
+      pdfjs.GlobalWorkerOptions.workerSrc = '';
+      
+      console.log("[upload-questions] pdfjs-dist imported successfully");
+      
+      const loadingTask = pdfjs.getDocument({
+        data: buffer,
+        useWorkerFetch: false,
+        isEvalSupported: false,
+        useSystemFonts: true,
+      });
+      
+      const pdfDocument = await loadingTask.promise;
+      console.log(`[upload-questions] PDF loaded: ${pdfDocument.numPages} pages`);
+      
+      let fullText = "";
+      for (let pageNum = 1; pageNum <= pdfDocument.numPages; pageNum++) {
+        const page = await pdfDocument.getPage(pageNum);
+        const textContent = await page.getTextContent();
+        const pageText = textContent.items
+          .map((item: any) => item.str)
+          .join(" ");
+        fullText += pageText + "\n";
+      }
+      
+      extractedText = fullText;
       console.log(`[upload-questions] Extracted text length: ${extractedText.length} characters`);
       console.log(`[upload-questions] Extracted text preview (first 200 chars): ${extractedText.substring(0, 200)}...`);
-    } catch (pdfParseError) {
-      console.error("[upload-questions] pdf-parse failed, error:", pdfParseError);
-      throw new Error(`Failed to parse PDF: ${pdfParseError instanceof Error ? pdfParseError.message : String(pdfParseError)}`);
+    } catch (error) {
+      console.error("[upload-questions] PDF parsing failed, error:", error);
+      throw new Error(`Failed to parse PDF: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     if (!extractedText || extractedText.trim().length === 0) {
